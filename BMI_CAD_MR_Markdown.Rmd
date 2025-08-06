@@ -1,0 +1,161 @@
+---
+title: "Mendelian Randomization Analysis: BMI and CAD"
+author: "Sahil Saleem"
+date: "`r Sys.Date()`"
+output: html_document
+---
+
+The purpose of this markdown is to perform 2 Sample MR for BMI(Body-Mass-Index) and CAD(Coronary Artery Disease)   
+* Summary Stats for BMI are from UKBB(2018) https://zenodo.org/records/1251813  
+* Summary Stats for CAD are from UKBB(2017) https://data.mendeley.com/datasets/2zdd47c94h/1  
+
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE)
+#install.packages("TwoSampleMR", repos = c("https://mrcieu.r-universe.dev", "https://cloud.r-project.org"))
+#install.packages('R.utils')
+library(tidyverse)
+library(ggplot2)
+library(R.utils)
+library(TwoSampleMR)
+library(ieugwasr)
+library(data.table)
+```
+
+<details>
+<summary><strong>1. Exposure(Filtering)</strong></summary>
+
+```{r, collapse=TRUE,}
+#Input BMI Instrument
+sumStatsBMI <- fread("/project/damrauer_scratch/Users/saleemsa/bmi.giant-ukbb.meta-analysis.combined.23May2018.txt.gz")
+
+#Filter for genome wide significance
+sumStatsBMI <- sumStatsBMI[P < 5e-8]
+
+#Formatting for LD clumping
+sumStatsBMI$ID <- "BMI"
+
+sumStatsBMI$SNP_clean <- sub(":.*", "", sumStatsBMI$SNP)
+
+#LD clumping
+list_clump <- ld_clump(
+  dplyr::tibble(rsid = sumStatsBMI$SNP_clean, pval = sumStatsBMI$P, id = sumStatsBMI$ID),
+  plink_bin = genetics.binaRies::get_plink_binary(),
+  bfile = "/project/voltron/Resources/1000-Genomes-Phase3/MRC-IEU/EUR"
+)
+exposure_dat <- sumStatsBMI[sumStatsBMI$SNP_clean %in% list_clump$rsid, ]
+
+```
+
+</details>
+
+<details>
+<summary><strong>2. Outcome(Matching with corresponding exposure)</strong></summary>
+
+
+```{r, collapse=TRUE}
+
+sumStatsCAD <- fread("/project/damrauer_scratch/Users/saleemsa/CAD_UKBIOBANK.gz")
+
+#Leave outcomes with matching IDs as exposure data
+outcome_dat <- sumStatsCAD[sumStatsCAD$oldID %in% exposure_dat$SNP_clean, ]
+
+```
+
+
+</details>
+
+<details>
+<summary><strong>3. Formatting to match harmonization format</strong></summary>
+
+
+```{r, collapse=TRUE}
+
+#Format datatables
+# Rename and add required columns
+exposure_dat <- exposure_dat %>%
+  dplyr::rename(
+    longSNP = SNP, 
+    SNP = SNP_clean,
+    beta.exposure = BETA,
+    se.exposure = SE,
+    effect_allele.exposure = Tested_Allele,
+    other_allele.exposure = Other_Allele,
+    eaf.exposure = Freq_Tested_Allele,
+    pval.exposure = P
+  ) %>%
+  dplyr::mutate(
+    exposure = "BMI",
+    id.exposure = "BMI"
+  )
+outcome_dat <- outcome_dat %>%
+  dplyr::rename(
+    SNP = oldID,
+    beta.outcome = beta,
+    se.outcome = se,
+    effect_allele.outcome = a1,
+    other_allele.outcome = a2,
+    pval.outcome = pval,
+    eaf.outcome = af
+  ) %>%
+  mutate(
+    id.outcome = "CAD",
+    outcome = "CAD"
+  )
+
+```
+
+
+</details>
+
+<details>
+<summary><strong>4. Harmonize and Perform MR</strong></summary>
+
+```{r, collapse=TRUE}
+dat <- harmonise_data(exposure_dat, outcome_dat)
+
+res <- mr(dat)
+
+```
+
+</details>
+
+5. Plotting Data
+
+```{r, echo=FALSE, message=FALSE}
+#Graph
+scatter_list <- mr_scatter_plot(res, dat)
+print(scatter_list[[1]])
+
+#Odds Ratio Plot
+library(ggplot2)
+
+overall_res <- res[res$method == "Inverse variance weighted", ]
+
+bmi_effect <- overall_res$b     
+bmi_se <- overall_res$se
+
+# Calculate CI on log scale
+lower_ci <- bmi_effect - 1.96 * bmi_se
+upper_ci <- bmi_effect + 1.96 * bmi_se
+
+# Create a data frame for plotting
+df <- data.frame(
+  exposure = "BMI",
+  estimate = bmi_effect,
+  lower = lower_ci,
+  upper = upper_ci
+)
+
+ggplot(df, aes(x = estimate, y = exposure)) +
+  geom_point(size = 4) +
+  geom_errorbarh(aes(xmin = lower, xmax = upper), height = 0.2) +  # horizontal error bar
+  geom_vline(xintercept = 0, linetype = "dashed", color = "red") + # zero effect reference line on log scale
+  scale_x_continuous(limits = c(-1.5, 1.5), breaks = seq(-1.5, 1.5, 0.5)) +
+  xlab("Log Odds Ratio (95% CI)") +
+  ylab("") +
+  ggtitle("MR Estimate of BMI on CAD") +
+  theme_minimal()
+
+
+```
